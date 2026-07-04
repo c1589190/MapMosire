@@ -6,3 +6,4 @@ target/
 .hermes/
 .idea/
 *.iml
+test-data/generated/
