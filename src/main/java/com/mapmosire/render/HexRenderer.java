@@ -52,10 +52,14 @@ public final class HexRenderer {
         Color defaultColor = Color.GRAY;
 
         // Calculate image dimensions
+        // Axial coords: (q,r) → x = size*(√3*q + √3/2*r), y = size*(1.5*r)
+        // Image must cover all hex centers ± hex radius
         double hexWidth = SQRT3 * hexSize;
         double hexHeight = 2.0 * hexSize;
-        int imgWidth = (int) Math.ceil(hexWidth * width + hexWidth / 2) + 2;
-        int imgHeight = (int) Math.ceil(hexHeight * height + hexHeight / 2) + 2;
+        // max x = size*(√3*w + √3/2*(h-1)) + hexWidth/2 (for hex radius)
+        int imgWidth = (int) Math.ceil(hexSize * (SQRT3 * width + SQRT3 / 2 * (height - 1)) + hexWidth) + 2;
+        // max y = size*(1.5*h + 0.5) + hexHeight
+        int imgHeight = (int) Math.ceil(hexSize * (1.5 * height + 0.5)) + (int) hexHeight + 2;
 
         BufferedImage image = new BufferedImage(imgWidth, imgHeight, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = image.createGraphics();

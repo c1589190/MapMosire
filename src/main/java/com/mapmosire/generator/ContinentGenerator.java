@@ -98,11 +98,12 @@ public final class ContinentGenerator {
     }
 
     public static void main(String[] args) throws Exception {
-        int size = args.length > 0 ? Integer.parseInt(args[0]) : 200;
-        var cfg = new GenerationConfig(42L, size, size,
+        long seed = args.length > 0 ? Long.parseLong(args[0]) : 42L;
+        int size = args.length > 1 ? Integer.parseInt(args[1]) : 200;
+        var cfg = new GenerationConfig(seed, size, size,
                 0.5f, 12, 0.8f, 12f, 0.02f, 4, 0.45f, 50f, 0, 0.003f);
         Path out = java.nio.file.Path.of("/home/cna/MapMosire/test-data/generated");
-        System.out.println("Generating " + size + "x" + size + " map...");
+        System.out.println("Seed=" + seed + " Size=" + size + "x" + size);
         long start = System.currentTimeMillis();
         GeneratedMap result = generate(cfg, out);
         long elapsed = System.currentTimeMillis() - start;
