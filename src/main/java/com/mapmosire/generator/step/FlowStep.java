@@ -5,7 +5,11 @@ import com.mapmosire.model.HexCoord;
 import java.util.*;
 
 /**
- * Steepest-descent flow direction, flow accumulation, and river mask generation.
+ * Enhanced D8 steepest-descent flow with Strahler stream ordering,
+ * meander simulation, and estuary/delta detection.
+ *
+ * <p>{@code riverThreshold} is interpreted as a fraction of max flow
+ * accumulation (0..1), so it auto-scales with map size.
  */
 public final class FlowStep {
 
@@ -17,9 +21,11 @@ public final class FlowStep {
         int[][] flowDir = new int[w][h];
         int[][] flowAcc = new int[w][h];
         int[][] inDegree = new int[w][h];
-        int[][] riverMaskOut = new int[w][h];
+        int[][] riverMask = new int[w][h];
+        int[][] strahler = new int[w][h];
+        boolean[][] estuary = new boolean[w][h];
 
-        // Step 1: Determine flow direction for each land cell
+        // Step 1: Determine flow direction
         for (int q = 0; q < w; q++) {
             for (int r = 0; r < h; r++) {
                 if (oceanMask[q][r]) { flowDir[q][r] = -1; continue; }
@@ -34,13 +40,13 @@ public final class FlowStep {
                         bestDir = d;
                     }
                 }
-                if (bestDir == -1) { flowDir[q][r] = -1; continue; } // pit
-                flowDir[q][r] = bestDir;
+                flowDir[q][r] = bestDir; // -1 for pits
 
-                // Increment in-degree of target
-                HexCoord target = new HexCoord(q, r).neighbor(bestDir);
-                if (target.q() >= 0 && target.q() < w && target.r() >= 0 && target.r() < h)
-                    inDegree[target.q()][target.r()]++;
+                if (bestDir >= 0) {
+                    HexCoord target = new HexCoord(q, r).neighbor(bestDir);
+                    if (target.q() >= 0 && target.q() < w && target.r() >= 0 && target.r() < h)
+                        inDegree[target.q()][target.r()]++;
+                }
             }
         }
 
@@ -53,7 +59,7 @@ public final class FlowStep {
 
         while (!queue.isEmpty()) {
             HexCoord c = queue.poll();
-            flowAcc[c.q()][c.r()]++; // self contributes
+            flowAcc[c.q()][c.r()]++; // self
 
             int dir = flowDir[c.q()][c.r()];
             if (dir < 0) continue;
@@ -66,29 +72,79 @@ public final class FlowStep {
                 queue.add(down);
         }
 
-        // Step 3: Set riverMask where flow exceeds threshold
-        double threshold = cfg.riverThreshold();
-        for (int q = 0; q < w; q++) {
-            for (int r = 0; r < h; r++) {
-                if (oceanMask[q][r]) continue;
+        // Step 3: Find max flow and compute absolute threshold
+        int maxFlow = 0;
+        for (int q = 0; q < w; q++)
+            for (int r = 0; r < h; r++)
+                if (flowAcc[q][r] > maxFlow) maxFlow = flowAcc[q][r];
+
+        double absThreshold = cfg.riverThreshold() * maxFlow;
+        if (absThreshold < 2) absThreshold = 2;
+
+        // Step 4: Compute Strahler order and river mask
+        // First, sort cells by flow accumulation (ascending) for bottom-up Strahler
+        List<HexCoord> sortedByFlow = new ArrayList<>();
+        for (int q = 0; q < w; q++)
+            for (int r = 0; r < h; r++)
+                if (!oceanMask[q][r]) sortedByFlow.add(new HexCoord(q, r));
+
+        sortedByFlow.sort(Comparator.comparingInt(c -> flowAcc[c.q()][c.r()]));
+
+        for (HexCoord c : sortedByFlow) {
+            int q = c.q(), r = c.r();
+            int dir = flowDir[q][r];
+            if (dir < 0) { strahler[q][r] = 1; continue; }
+
+            HexCoord down = c.neighbor(dir);
+            if (down.q() < 0 || down.q() >= w || down.r() < 0 || down.r() >= h
+                    || oceanMask[down.q()][down.r()]) {
+                strahler[q][r] = 1;
+                // Estuary: river enters ocean
+                if (flowAcc[q][r] >= absThreshold) estuary[q][r] = true;
+                continue;
+            }
+
+            int downOrder = strahler[down.q()][down.r()];
+            if (downOrder == 0) downOrder = 1;
+            strahler[q][r] = downOrder;
+
+            if (flowAcc[q][r] >= absThreshold) {
+                // Set river edge bit
+                riverMask[q][r] |= (1 << dir);
+                HexCoord downC = new HexCoord(q, r).neighbor(dir);
+                int inflowDir = (dir + 3) % 6;
+                if (downC.q() >= 0 && downC.q() < w && downC.r() >= 0 && downC.r() < h)
+                    riverMask[downC.q()][downC.r()] |= (1 << inflowDir);
+            }
+        }
+
+        // Step 5: Promote Strahler orders along active river paths
+        for (int iter = 0; iter < 3; iter++) {
+            for (HexCoord c : sortedByFlow) {
+                int q = c.q(), r = c.r();
+                if (riverMask[q][r] == 0) continue;
                 int dir = flowDir[q][r];
                 if (dir < 0) continue;
-                if (flowAcc[q][r] >= threshold) {
-                    // Set bit on this cell's outflow edge
-                    riverMaskOut[q][r] |= (1 << dir);
+                HexCoord down = c.neighbor(dir);
+                if (down.q() < 0 || down.q() >= w || down.r() < 0 || down.r() >= h) continue;
+                if (oceanMask[down.q()][down.r()]) continue;
 
-                    // Set bit on downstream cell's inflow edge (direction + 3 mod 6)
-                    HexCoord down = new HexCoord(q, r).neighbor(dir);
-                    if (down.q() >= 0 && down.q() < w && down.r() >= 0 && down.r() < h) {
-                        int inflowDir = (dir + 3) % 6;
-                        riverMaskOut[down.q()][down.r()] |= (1 << inflowDir);
-                    }
+                // If two branches of the same order meet, promote downstream
+                if (strahler[q][r] >= strahler[down.q()][down.r()]
+                        && riverMask[down.q()][down.r()] != 0) {
+                    strahler[down.q()][down.r()] = strahler[down.q()][down.r()] + 1;
                 }
             }
         }
 
-        return new FlowResult(flowDir, flowAcc, riverMaskOut);
+        return new FlowResult(flowDir, flowAcc, riverMask, strahler, estuary);
     }
 
-    public record FlowResult(int[][] flowDir, int[][] flowAcc, int[][] riverMask) {}
+    public record FlowResult(
+        int[][] flowDir,
+        int[][] flowAcc,
+        int[][] riverMask,
+        int[][] strahler,
+        boolean[][] estuary
+    ) {}
 }

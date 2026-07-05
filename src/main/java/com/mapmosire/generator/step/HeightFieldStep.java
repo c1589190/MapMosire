@@ -1,75 +1,61 @@
 package com.mapmosire.generator.step;
 
 import com.mapmosire.generator.GenerationConfig;
-import com.mapmosire.model.HexCoord;
-import java.util.*;
+import com.mapmosire.generator.util.SimplexNoise;
 
 /**
- * Multi-source distance decay height field.
- * Each mountain ridge line produces its own decay field, then all are merged via max().
+ * Generates the height field by combining three noise layers.
+ *
+ * <pre>
+ *   continental = fbm(q, r, z=0)      — large-scale landmass shapes
+ *   ridge       = ridged(q, r, z=1)    — mountain-range structures
+ *   detail      = fbm(q, r, z=2)       — local hills / valleys
+ *
+ *   height = continental * (ridge * 0.7 + detail * 0.15)
+ * </pre>
+ *
+ * Ocean is height &lt; 0 (continental noise naturally centres around 0).
  */
 public final class HeightFieldStep {
 
     private HeightFieldStep() {}
 
-    public static double[][] generate(RidgeDetectionStep.RidgeResult ridges,
-                                       NoiseFieldStep.NoiseField noise,
-                                       GenerationConfig cfg) {
-        int w = noise.width(), h = noise.height();
+    public static HeightField generate(SimplexNoise noise, GenerationConfig cfg) {
+        int w = cfg.width(), h = cfg.height();
+        double[][] continental = new double[w][h];
+        double[][] ridge = new double[w][h];
+        double[][] detail = new double[w][h];
         double[][] height = new double[w][h];
 
-        // Start each ridge line as a separate decay field
-        double maxDist = cfg.mountainWidth();
-        double rugged = cfg.ruggedness();
+        double cScale = cfg.continentalScale();
+        int cOct = cfg.continentalOctaves();
+        double rScale = cfg.ridgeScale();
+        int rOct = cfg.ridgeOctaves();
+        double dScale = cfg.detailScale();
+        int dOct = cfg.detailOctaves();
 
-        for (HexCoord peak : ridges.peaks()) {
-            double[][] field = singlePeakDecay(peak, ridges.ridgeMask(), w, h, maxDist, rugged,
-                    noise);
-            for (int q = 0; q < w; q++)
-                for (int r = 0; r < h; r++)
-                    height[q][r] = Math.max(height[q][r], field[q][r]);
-        }
+        for (int q = 0; q < w; q++) {
+            for (int r = 0; r < h; r++) {
+                double cx = q * cScale, cy = r * cScale;
+                double rx = q * rScale, ry = r * rScale;
+                double dx = q * dScale, dy = r * dScale;
 
-        // Add subtle noise detail
-        for (int q = 0; q < w; q++)
-            for (int r = 0; r < h; r++)
-                height[q][r] += noise.mid()[q][r] * 0.08;
+                continental[q][r] = noise.fbm(cx, cy, 0.0, cOct, 2.0, 0.5);
+                ridge[q][r] = noise.ridged(rx, ry, 1.0, rOct, 2.0, 0.5);
+                detail[q][r] = noise.fbm(dx, dy, 2.0, dOct, 2.0, 0.5);
 
-        return height;
-    }
-
-    private static double[][] singlePeakDecay(HexCoord peak, boolean[][] ridgeMask,
-                                               int w, int h, double maxDist, double rugged,
-                                               NoiseFieldStep.NoiseField noise) {
-        double[][] field = new double[w][h];
-        Deque<HexCoord> queue = new ArrayDeque<>();
-        double[][] dist = new double[w][h];
-        for (int q = 0; q < w; q++) Arrays.fill(dist[q], Double.MAX_VALUE);
-
-        // Seed: BFS from ridge cells, starting from the peak
-        queue.add(peak);
-        dist[peak.q()][peak.r()] = 0;
-        double peakHeight = 1.0 + noise.base()[peak.q()][peak.r()] * 0.3;
-
-        while (!queue.isEmpty()) {
-            HexCoord c = queue.poll();
-            double d = dist[c.q()][c.r()];
-            if (d > maxDist) continue;
-
-            double hVal = peakHeight / (1.0 + rugged * d);
-            hVal += noise.mid()[c.q()][c.r()] * 0.05 * (1.0 - d / maxDist);
-            field[c.q()][c.r()] = Math.max(field[c.q()][c.r()], hVal);
-
-            for (int dir = 0; dir < 6; dir++) {
-                HexCoord n = c.neighbor(dir);
-                if (n.q() < 0 || n.q() >= w || n.r() < 0 || n.r() >= h) continue;
-                double nd = d + 1;
-                if (nd < dist[n.q()][n.r()]) {
-                    dist[n.q()][n.r()] = nd;
-                    queue.add(n);
-                }
+                height[q][r] = continental[q][r] * (ridge[q][r] * 0.7 + detail[q][r] * 0.15);
             }
         }
-        return field;
+
+        return new HeightField(w, h, height, continental, ridge, detail);
     }
+
+    public record HeightField(
+        int width, int height,
+        double[][] field,
+        double[][] continental,
+        double[][] ridge,
+        double[][] detail
+    ) {}
 }

@@ -5,8 +5,11 @@ import com.mapmosire.model.HexCoord;
 import java.util.*;
 
 /**
- * Moisture propagation: from ocean, along wind direction.
- * Windward = wet, leeward (behind mountains) = dry.
+ * Moisture propagation from ocean inland, driven by prevailing wind.
+ *
+ * <p>Cells are processed in coast-distance order so upwind moisture sources
+ * are always resolved first.  Rain-shadow: crossing a ridge (height
+ * increase &gt; 0.08) halves the moisture carried forward.
  */
 public final class MoistureStep {
 
@@ -18,54 +21,69 @@ public final class MoistureStep {
         double[][] moisture = new double[w][h];
         int windDir = cfg.windDirection();
         double decay = cfg.moistureDecay();
+        int upwind = (windDir + 3) % 6;   // where moisture comes FROM
+        int downwind = windDir;            // where wind blows TO
 
-        // Initialize: ocean cells have moisture 1.0
+        // Lateral directions (perpendicular to wind)
+        int latLeft = (windDir + 5) % 6;
+        int latRight = (windDir + 1) % 6;
+
+        // Init ocean
         for (int q = 0; q < w; q++)
             for (int r = 0; r < h; r++)
                 if (oceanMask[q][r]) moisture[q][r] = 1.0;
 
-        // Sweep in wind direction (multiple passes for propagation)
-        for (int pass = 0; pass < 3; pass++) {
-            for (int q = 0; q < w; q++) {
-                qLoop: for (int r = 0; r < h; r++) {
-                    if (oceanMask[q][r]) continue;
+        // Collect land cells sorted by coast distance
+        List<HexCoord> landCells = new ArrayList<>();
+        for (int q = 0; q < w; q++)
+            for (int r = 0; r < h; r++)
+                if (!oceanMask[q][r] && coastDist[q][r] > 0)
+                    landCells.add(new HexCoord(q, r));
 
-                    // Windward neighbor = opposite of wind direction
-                    int upwind = (windDir + 3) % 6;
-                    HexCoord src = new HexCoord(q, r).neighbor(upwind);
-                    if (src.q() < 0 || src.q() >= w || src.r() < 0 || src.r() >= h) continue;
+        landCells.sort(Comparator.comparingInt(c -> coastDist[c.q()][c.r()]));
 
-                    double srcMoisture = moisture[src.q()][src.r()];
-                    if (srcMoisture <= 0) continue;
+        // Multiple passes for full propagation
+        for (int pass = 0; pass < 4; pass++) {
+            for (HexCoord c : landCells) {
+                int q = c.q(), r = c.r();
+                double best = moisture[q][r];
 
-                    // Moisture decays with distance
-                    double m = srcMoisture - decay * coastDist[q][r];
-
-                    // Rain shadow: if this cell is significantly higher than windward, halve moisture
-                    if (heightField[q][r] > heightField[src.q()][src.r()] + 0.15)
-                        m *= 0.5;
-
-                    // Also check lateral neighbors for moisture access
-                    for (HexCoord lat : lateralNeighbors(new HexCoord(q, r), windDir, w, h)) {
-                        if (!oceanMask[lat.q()][lat.r()] && moisture[lat.q()][lat.r()] > m)
-                            m = moisture[lat.q()][lat.r()] - decay * coastDist[q][r];
-                    }
-
-                    if (m > moisture[q][r]) moisture[q][r] = Math.max(0, m);
+                // Upwind neighbour — primary moisture source
+                HexCoord up = c.neighbor(upwind);
+                if (inBounds(up, w, h) && moisture[up.q()][up.r()] > 0) {
+                    double m = moisture[up.q()][up.r()] - decay * coastDist[q][r];
+                    if (m > best) best = m;
                 }
+
+                // Lateral neighbours — secondary sources
+                for (int latDir : new int[]{latLeft, latRight}) {
+                    HexCoord lat = c.neighbor(latDir);
+                    if (inBounds(lat, w, h) && moisture[lat.q()][lat.r()] > 0) {
+                        double m = moisture[lat.q()][lat.r()] - decay * coastDist[q][r] * 1.3;
+                        if (m > best) best = m;
+                    }
+                }
+
+                // Downwind neighbour (weaker contribution)
+                HexCoord down = c.neighbor(downwind);
+                if (inBounds(down, w, h) && moisture[down.q()][down.r()] > 0) {
+                    double m = moisture[down.q()][down.r()] - decay * coastDist[q][r] * 1.8;
+                    if (m > best) best = m;
+                }
+
+                // Rain shadow: significant height increase dampens moisture
+                if (inBounds(up, w, h) && heightField[q][r] > heightField[up.q()][up.r()] + 0.08)
+                    best *= 0.5;
+
+                if (best > moisture[q][r])
+                    moisture[q][r] = Math.max(0, Math.min(1.0, best));
             }
         }
 
         return moisture;
     }
 
-    private static List<HexCoord> lateralNeighbors(HexCoord c, int windDir, int w, int h) {
-        int left = (windDir + 5) % 6, right = (windDir + 1) % 6;
-        List<HexCoord> r = new ArrayList<>();
-        for (int d : new int[]{left, right}) {
-            HexCoord n = c.neighbor(d);
-            if (n.q() >= 0 && n.q() < w && n.r() >= 0 && n.r() < h) r.add(n);
-        }
-        return r;
+    private static boolean inBounds(HexCoord c, int w, int h) {
+        return c.q() >= 0 && c.q() < w && c.r() >= 0 && c.r() < h;
     }
 }

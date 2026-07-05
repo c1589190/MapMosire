@@ -27,24 +27,22 @@ public final class HexExportStep {
         return result;
     }
 
-    /** Generate terrain dict matching the 16 terrain types. */
+    /** 12 core terrain types + reserved slots up to ID 31. */
     public static List<TerrainDef> terrainDict() {
         return List.of(
-            new TerrainDef(0,  "海洋",         "#1a5276"),
-            new TerrainDef(1,  "浅海",         "#2e86c1"),
-            new TerrainDef(2,  "海岸",         "#f5deb3"),
-            new TerrainDef(3,  "平原",         "#27ae60"),
-            new TerrainDef(4,  "草原",         "#82e0aa"),
-            new TerrainDef(5,  "森林",         "#1e8449"),
-            new TerrainDef(6,  "丘陵",         "#7d8c4e"),
-            new TerrainDef(7,  "山脉",         "#7f7f7f"),
-            new TerrainDef(8,  "高山",         "#5d5d5d"),
-            new TerrainDef(9,  "高原",         "#b8956a"),
-            new TerrainDef(10, "沙漠",         "#d4a853"),
-            new TerrainDef(11, "荒原",         "#a0845c"),
-            new TerrainDef(12, "沼泽",         "#2d6a4f"),
-            new TerrainDef(13, "湖泊",         "#1b4f72"),
-            new TerrainDef(14, "河谷",         "#58d68d"),
-            new TerrainDef(15, "冰原",         "#e8f8f5"));
+            new TerrainDef(0,  "深海",    "#0b3d5c"),
+            new TerrainDef(1,  "浅海",    "#1a6b9a"),
+            new TerrainDef(2,  "海岸",    "#e8d5a3"),
+            new TerrainDef(3,  "平原",    "#7dae5a"),
+            new TerrainDef(4,  "草原",    "#a4c97a"),
+            new TerrainDef(5,  "森林",    "#2d7d3f"),
+            new TerrainDef(6,  "丘陵",    "#8a9a5b"),
+            new TerrainDef(7,  "山脉",    "#7a7a7a"),
+            new TerrainDef(8,  "高山",    "#e8e8e8"),
+            new TerrainDef(9,  "沙漠",    "#d4a853"),
+            new TerrainDef(10, "沼泽",    "#3d7a5c"),
+            new TerrainDef(11, "湖泊",    "#1a5c8a"),
+            new TerrainDef(12, "河谷",    "#5ab87a")
+        );
     }
 }

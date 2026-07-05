@@ -16,11 +16,15 @@ class QuickRenderTest {
 
     @Test
     void renderVisibleHex() throws Exception {
-        long seed = 777L;
         int w = 120, h = 80, hexSize = 6;
 
-        var cfg = new GenerationConfig(seed, w, h,
-                0.5f, 8, 0.8f, 10f, 0.03f, 4, 0.45f, 30f, 0, 0.003f);
+        var cfg = GenerationConfig.forSize(777L, Math.max(w, h));
+        // Override size to match w,h
+        cfg = new GenerationConfig(777L, w, h,
+                cfg.continentalScale(), cfg.continentalOctaves(),
+                cfg.ridgeScale(), cfg.ridgeOctaves(),
+                cfg.detailScale(), cfg.detailOctaves(),
+                cfg.riverThreshold(), cfg.windDirection(), cfg.moistureDecay());
         GeneratedMap result = ContinentGenerator.generate(cfg, null);
         assertThat(result.terraUnits()).hasSize(w * h);
 
