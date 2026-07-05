@@ -5,54 +5,41 @@ import com.mapmosire.model.HexCoord;
 import java.util.*;
 
 /**
- * Generates 2–5 continuous mountain ridge lines via inertial hex random walk.
- *
- * <p>Walk probabilities: 70% keep direction, 12% left, 12% right, 6% large turn.
- * Ridges are 1–2 hex wide and must stay in bounds with minimum mutual spacing.
+ * Inertial hex random walk mountain ridges, constrained within a continent shape.
  */
 public final class RidgeLineStep {
 
     private RidgeLineStep() {}
 
-    /** Result: list of ridge paths (each path is an ordered list of hex cells). */
-    public static List<List<HexCoord>> generate(GenerationConfig cfg) {
-        Random rng = cfg.rng();
+    public static List<List<HexCoord>> generate(boolean[][] continentMask,
+                                                 GenerationConfig cfg) {
         int w = cfg.width(), h = cfg.height();
+        Random rng = cfg.rng();
         int numRidges = cfg.numRidges();
         int minLen = cfg.ridgeMinLength();
         int maxLen = cfg.ridgeMaxLength();
         int spacing = cfg.minRidgeSpacing();
 
-        // --- Pick starting positions spread across the map interior ---
-        List<HexCoord> starts = pickStarts(w, h, numRidges, spacing, rng);
+        List<HexCoord> starts = pickStartsInContinent(continentMask, w, h, numRidges, spacing, rng);
 
         List<List<HexCoord>> allRidges = new ArrayList<>();
-        Set<Long> allRidgeCells = new HashSet<>(); // for collision detection
-        Set<Long> allRidgeCellsWide = new HashSet<>(); // dilated ridge cells
+        Set<Long> allRidgeCellsWide = new HashSet<>();
 
         for (int ri = 0; ri < starts.size(); ri++) {
             HexCoord start = starts.get(ri);
             int targetLen = minLen + rng.nextInt(maxLen - minLen + 1);
 
             List<HexCoord> path = walkRidge(start, targetLen, w, h, spacing,
-                    allRidgeCellsWide, rng);
-            if (path.size() < Math.max(15, minLen / 2)) continue; // too short, discard
+                    allRidgeCellsWide, continentMask, rng);
+            if (path.size() < Math.max(15, minLen / 2)) continue;
 
             allRidges.add(path);
-            for (HexCoord c : path) allRidgeCells.add(pack(c));
-
-            // Dilate ridge to 1–2 hex width (perpendicular to local direction)
-            for (int i = 0; i < path.size(); i++) {
-                allRidgeCellsWide.add(pack(path.get(i)));
-                if (rng.nextDouble() < 0.35 && i > 0) {
-                    // Add a cell perpendicular to the step direction
-                    int stepDir = direction(path.get(i - 1), path.get(i));
-                    int perp = (stepDir + (rng.nextBoolean() ? 1 : 5)) % 6;
+            for (HexCoord c : path) allRidgeCellsWide.add(pack(c));
+            for (int i = 1; i < path.size(); i++) {
+                int stepDir = direction(path.get(i - 1), path.get(i));
+                for (int perp : new int[]{(stepDir + 1) % 6, (stepDir + 5) % 6}) {
                     HexCoord side = path.get(i).neighbor(perp);
-                    if (inBounds(side, w, h)) {
-                        allRidgeCellsWide.add(pack(side));
-                        allRidgeCells.add(pack(side));
-                    }
+                    if (inBounds(side, w, h)) allRidgeCellsWide.add(pack(side));
                 }
             }
         }
@@ -60,12 +47,10 @@ public final class RidgeLineStep {
         return allRidges;
     }
 
-    /** Build the ridge mask from all ridge paths (including width dilation). */
     public static boolean[][] buildMask(List<List<HexCoord>> ridges, int w, int h) {
         boolean[][] mask = new boolean[w][h];
         for (List<HexCoord> path : ridges) {
             for (HexCoord c : path) mask[c.q()][c.r()] = true;
-            // Add perpendicular dilations
             for (int i = 1; i < path.size(); i++) {
                 int stepDir = direction(path.get(i - 1), path.get(i));
                 for (int perp : new int[]{(stepDir + 1) % 6, (stepDir + 5) % 6}) {
@@ -77,122 +62,129 @@ public final class RidgeLineStep {
         return mask;
     }
 
-    // ---- internals ----
+    private static List<HexCoord> pickStartsInContinent(boolean[][] continent, int w, int h,
+                                                         int n, int spacing, Random rng) {
+        List<HexCoord> cand = new ArrayList<>();
+        for (int q = 0; q < w; q++)
+            for (int r = 0; r < h; r++)
+                if (continent[q][r]) cand.add(new HexCoord(q, r));
+        Collections.shuffle(cand, rng);
 
-    private static List<HexCoord> pickStarts(int w, int h, int n, int spacing, Random rng) {
         List<HexCoord> starts = new ArrayList<>();
-        int margin = Math.max(10, Math.min(w, h) / 8);
-        int attempts = 0;
-        while (starts.size() < n && attempts < 200) {
-            attempts++;
-            int q = margin + rng.nextInt(w - 2 * margin);
-            int r = margin + rng.nextInt(h - 2 * margin);
-            HexCoord c = new HexCoord(q, r);
-            boolean tooClose = false;
-            for (HexCoord s : starts) {
-                if (c.distanceTo(s) < spacing) { tooClose = true; break; }
-            }
-            if (!tooClose) starts.add(c);
+        for (HexCoord c : cand) {
+            if (starts.size() >= n) break;
+            boolean ok = true;
+            for (HexCoord s : starts)
+                if (c.distanceTo(s) < spacing) { ok = false; break; }
+            if (ok) starts.add(c);
         }
         return starts;
     }
 
-    /** Inertial hex random walk producing a ridge path. */
     private static List<HexCoord> walkRidge(HexCoord start, int targetLen,
                                              int w, int h, int minSpacing,
-                                             Set<Long> otherRidges, Random rng) {
+                                             Set<Long> otherRidges,
+                                             boolean[][] continent, Random rng) {
         List<HexCoord> path = new ArrayList<>();
-        Set<Long> ownCells = new HashSet<>();
-        path.add(start);
-        ownCells.add(pack(start));
+        Set<Long> own = new HashSet<>();
+        path.add(start); own.add(pack(start));
 
-        // Pick initial direction toward map center
-        int cx = w / 2, cy = h / 2;
+        int cx = continentCentroidQ(continent, w, h);
+        int cy = continentCentroidR(continent, w, h);
         int dir = bestDirToward(start.q(), start.r(), cx, cy, rng);
 
         HexCoord cur = start;
         int stuck = 0;
 
-        while (path.size() < targetLen && stuck < 30) {
-            // Choose next direction with inertia
+        while (path.size() < targetLen && stuck < 40) {
             double roll = rng.nextDouble();
             int nextDir;
             if (roll < 0.70)       nextDir = dir;
-            else if (roll < 0.82)  nextDir = (dir + 5) % 6; // left
-            else if (roll < 0.94)  nextDir = (dir + 1) % 6; // right
-            else                   nextDir = (dir + 2 + rng.nextInt(3)) % 6; // big turn
+            else if (roll < 0.82)  nextDir = (dir + 5) % 6;
+            else if (roll < 0.94)  nextDir = (dir + 1) % 6;
+            else                   nextDir = (dir + 2 + rng.nextInt(3)) % 6;
 
             HexCoord next = cur.neighbor(nextDir);
-
-            // Validity checks
             if (!inBounds(next, w, h)) { stuck++; continue; }
-            if (ownCells.contains(pack(next))) { stuck++; continue; }
-            if (tooCloseToOther(next, otherRidges, minSpacing)) {
-                // Try steering away
+            if (own.contains(pack(next))) { stuck++; continue; }
+
+            // Prefer staying in continent; allow short excursions
+            if (!continent[next.q()][next.r()] && rng.nextDouble() < 0.85) {
+                // Try to steer back in
                 boolean found = false;
-                for (int attempt = 0; attempt < 6; attempt++) {
-                    int altDir = (nextDir + attempt) % 6;
-                    HexCoord alt = cur.neighbor(altDir);
-                    if (inBounds(alt, w, h) && !ownCells.contains(pack(alt))
-                            && !tooCloseToOther(alt, otherRidges, minSpacing / 2)) {
-                        next = alt;
-                        nextDir = altDir;
-                        found = true;
-                        break;
+                for (int a = 1; a < 6; a++) {
+                    int ad = (nextDir + a) % 6;
+                    HexCoord alt = cur.neighbor(ad);
+                    if (inBounds(alt, w, h) && continent[alt.q()][alt.r()]
+                            && !own.contains(pack(alt))) {
+                        next = alt; nextDir = ad; found = true; break;
                     }
                 }
                 if (!found) { stuck++; continue; }
             }
 
-            // Accept step
-            path.add(next);
-            ownCells.add(pack(next));
-            cur = next;
-            dir = nextDir;
-            stuck = 0;
-        }
+            if (tooCloseToOther(next, otherRidges, minSpacing)) {
+                boolean found = false;
+                for (int a = 0; a < 6; a++) {
+                    int ad = (nextDir + a) % 6;
+                    HexCoord alt = cur.neighbor(ad);
+                    if (inBounds(alt, w, h) && !own.contains(pack(alt))
+                            && !tooCloseToOther(alt, otherRidges, minSpacing / 2)) {
+                        next = alt; nextDir = ad; found = true; break;
+                    }
+                }
+                if (!found) { stuck++; continue; }
+            }
 
+            path.add(next); own.add(pack(next));
+            cur = next; dir = nextDir; stuck = 0;
+        }
         return path;
+    }
+
+    private static int continentCentroidQ(boolean[][] c, int w, int h) {
+        long sq = 0; int n = 0;
+        for (int q = 0; q < w; q++) for (int r = 0; r < h; r++)
+            if (c[q][r]) { sq += q; n++; }
+        return n > 0 ? (int)(sq / n) : w / 2;
+    }
+
+    private static int continentCentroidR(boolean[][] c, int w, int h) {
+        long sr = 0; int n = 0;
+        for (int q = 0; q < w; q++) for (int r = 0; r < h; r++)
+            if (c[q][r]) { sr += r; n++; }
+        return n > 0 ? (int)(sr / n) : h / 2;
     }
 
     private static boolean tooCloseToOther(HexCoord c, Set<Long> others, int minDist) {
         if (others.isEmpty()) return false;
-        // Check a bounding box for efficiency
-        for (int dq = -minDist; dq <= minDist; dq++) {
+        for (int dq = -minDist; dq <= minDist; dq++)
             for (int dr = -minDist; dr <= minDist; dr++) {
-                if (Math.abs(dq) + Math.abs(dr) + Math.abs(-dq - dr) > 2 * minDist) continue;
-                HexCoord check = new HexCoord(c.q() + dq, c.r() + dr);
-                if (others.contains(pack(check))) {
-                    if (c.distanceTo(check) < minDist) return true;
-                }
+                if (Math.abs(dq) + Math.abs(dr) + Math.abs(-dq-dr) > 2*minDist) continue;
+                if (others.contains(pack(new HexCoord(c.q()+dq, c.r()+dr)))
+                        && c.distanceTo(new HexCoord(c.q()+dq, c.r()+dr)) < minDist)
+                    return true;
             }
-        }
         return false;
     }
 
     private static int bestDirToward(int q, int r, int tx, int ty, Random rng) {
-        double bestDot = -Double.MAX_VALUE;
-        int bestDir = 0;
+        double best = -Double.MAX_VALUE; int bd = 0;
         for (int d = 0; d < 6; d++) {
             HexCoord n = new HexCoord(q, r).neighbor(d);
-            double dot = (n.q() - q) * (tx - q) + (n.r() - r) * (ty - r);
-            if (dot > bestDot) { bestDot = dot; bestDir = d; }
+            double dot = (n.q()-q)*(tx-q) + (n.r()-r)*(ty-r);
+            if (dot > best) { best = dot; bd = d; }
         }
-        // Add slight randomness
-        if (rng.nextDouble() < 0.3) bestDir = (bestDir + (rng.nextBoolean() ? 1 : 5)) % 6;
-        return bestDir;
+        if (rng.nextDouble() < 0.3) bd = (bd + (rng.nextBoolean() ? 1 : 5)) % 6;
+        return bd;
     }
 
-    /** Determine the hex direction from a to b (must be adjacent). */
     static int direction(HexCoord a, HexCoord b) {
-        for (int d = 0; d < 6; d++)
-            if (a.neighbor(d).equals(b)) return d;
+        for (int d = 0; d < 6; d++) if (a.neighbor(d).equals(b)) return d;
         return -1;
     }
-
     static boolean inBounds(HexCoord c, int w, int h) {
         return c.q() >= 0 && c.q() < w && c.r() >= 0 && c.r() < h;
     }
-
-    static long pack(HexCoord c) { return ((long) c.q() << 32) | (c.r() & 0xFFFF_FFFFL); }
+    static long pack(HexCoord c) { return ((long)c.q()<<32) | (c.r() & 0xFFFF_FFFFL); }
 }

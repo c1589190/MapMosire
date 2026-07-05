@@ -58,6 +58,13 @@ public class TerraUnitStore implements AutoCloseable {
         }
     }
 
+    public void deleteAll(String mapId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM cells WHERE map_id = ?")) {
+            ps.setString(1, mapId);
+            ps.executeUpdate();
+        }
+    }
+
     public void put(String mapId, TerraUnit unit) throws SQLException {
         String sql = """
             INSERT OR REPLACE INTO cells
