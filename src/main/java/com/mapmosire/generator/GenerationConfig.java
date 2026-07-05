@@ -1,32 +1,44 @@
 package com.mapmosire.generator;
 
-/** Configuration for continent generation. */
+import java.util.Random;
+
+/** Configuration for mask-driven continent generation. */
 public record GenerationConfig(
     long seed,
     int width,
     int height,
-    float continentalScale,
-    int continentalOctaves,
-    float ridgeScale,
-    int ridgeOctaves,
-    float detailScale,
-    int detailOctaves,
-    float riverThreshold,
-    int windDirection,
-    float moistureDecay
+    int numRidges,
+    double ridgeLengthRatioMin,
+    double ridgeLengthRatioMax,
+    int narrowExpansionMin,
+    int narrowExpansionMax,
+    int wideExpansionMin,
+    int wideExpansionMax,
+    double plateauWideProb,
+    int minRidgeSpacing,
+    int hillPatchMinDiam,
+    int hillPatchMaxDiam,
+    double hillDensity
 ) {
-    /** Sensible defaults for a 200×200 hex map. */
     public static GenerationConfig forSize(long seed, int size) {
+        int minDim = size;
         return new GenerationConfig(
             seed, size, size,
-            0.008f,  3,     // continental: 1-2 landmasses
-            0.03f,   4,     // ridge: mountain ranges
-            0.12f,   3,     // detail: hills/valleys
-            0.12f,           // riverThreshold (fraction of max flow)
-            0,               // windDirection (E)
-            0.015f           // moistureDecay
+            3,                              // numRidges
+            0.25, 0.45,                     // ridge length ratios
+            6,  18,                          // narrow expansion
+            35, 80,                          // wide expansion
+            0.75,                            // plateau-wide probability
+            14,                              // min ridge spacing
+            6,  18,                          // hill patch diameter range
+            0.0007                           // hill density (patches per land cell)
         );
     }
 
+    public int ridgeMinLength() { return (int)(Math.min(width, height) * ridgeLengthRatioMin()); }
+    public int ridgeMaxLength() { return (int)(Math.min(width, height) * ridgeLengthRatioMax()); }
+
     public int totalCells() { return width * height; }
+
+    public Random rng() { return new Random(seed); }
 }

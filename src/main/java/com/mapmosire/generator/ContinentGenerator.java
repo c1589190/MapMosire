@@ -1,65 +1,97 @@
 package com.mapmosire.generator;
 
 import com.mapmosire.generator.step.*;
-import com.mapmosire.generator.util.SimplexNoise;
 import com.mapmosire.model.*;
 import com.mapmosire.render.HexRenderer;
 import com.mapmosire.store.TerraUnitStore;
 
-import java.util.List;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
 
-/** Main orchestrator for continent generation. */
+/**
+ * Mask-driven continent generator.
+ *
+ * <p>Pipeline:
+ * <pre>
+ *   RidgeLineStep → mountainMask, ridgePaths
+ *   PlateauSideStep → plateauMask
+ *   LandExpansionStep → landMask (raw)
+ *   CoastCleanupStep → landMask, oceanMask, coastMask
+ *   HillPatchStep → hillMask
+ *   TerrainResolveStep → terrainId[], elevation[], ridgeMask
+ *   HexExportStep → List&lt;TerraUnit&gt;
+ * </pre>
+ */
 public final class ContinentGenerator {
 
     private ContinentGenerator() {}
 
-    public static GeneratedMap generate(GenerationConfig cfg, java.nio.file.Path outputDir)
+    public static GeneratedMap generate(GenerationConfig cfg, Path outputDir)
             throws Exception {
-        SimplexNoise noise = new SimplexNoise(cfg.seed());
+        int w = cfg.width(), h = cfg.height();
+        Path debug = outputDir != null ? outputDir.resolve("debug") : null;
+        if (debug != null) Files.createDirectories(debug);
 
-        // 1. Height field — three-layer noise combination
-        HeightFieldStep.HeightField hf = HeightFieldStep.generate(noise, cfg);
+        // 1. Ridge lines → mountain mask
+        List<List<HexCoord>> ridgePaths = RidgeLineStep.generate(cfg);
+        boolean[][] mountainMask = RidgeLineStep.buildMask(ridgePaths, w, h);
+        if (debug != null) DebugRenderer.renderMask(mountainMask, w, h,
+                debug.resolve("mountain_mask.png"));
 
-        // 2. Ocean mask — fixed threshold at 0.0
-        SeaLevelStep.SeaLevelResult sea = SeaLevelStep.compute(hf.field());
+        // 2. Plateau side diffusion
+        boolean[][] plateauMask = PlateauSideStep.generate(ridgePaths, w, h, cfg);
+        if (debug != null) DebugRenderer.renderMask(plateauMask, w, h,
+                debug.resolve("plateau_mask.png"));
 
-        // 3. Coast distance — BFS from ocean
-        int[][] coastDist = CoastDistanceStep.compute(cfg.width(), cfg.height(), sea.oceanMask());
+        // 3. Land expansion from ridges+plateaus
+        boolean[][] rawLand = LandExpansionStep.generate(ridgePaths, plateauMask, mountainMask, cfg);
+        if (debug != null) DebugRenderer.renderMask(rawLand, w, h,
+                debug.resolve("land_mask_raw.png"));
 
-        // 4. Lakes — local minima flood-fill
-        boolean[][] lakeMask = LakeStep.detect(hf.field(), sea.oceanMask(), coastDist);
-
-        // 5. Flow — enhanced D8 with Strahler ordering
-        FlowStep.FlowResult flow = FlowStep.compute(hf.field(), sea.oceanMask(), cfg);
-
-        // 6. Moisture — wind-driven propagation
-        double[][] moisture = MoistureStep.compute(
-                hf.field(), sea.oceanMask(), coastDist, cfg);
-
-        // 7. Terrain classification — percentile-based
-        int[] terrainId = TerrainClassifyStep.classify(
-                hf.field(), sea.oceanMask(), flow.flowAcc(), coastDist,
-                moisture, flow.strahler(), lakeMask, flow.estuary(),
-                cfg.riverThreshold());
-
-        // 8. Export to TerraUnits
-        List<TerraUnit> terraUnits = HexExportStep.export(
-                terrainId, hf.field(), flow.riverMask(),
-                sea.seaLevel(), cfg.width(), cfg.height());
-
-        // 9. Write output + render
-        if (outputDir != null) {
-            writeOutput(cfg, terraUnits, outputDir);
+        // 4. Coast cleanup: remove fragments, fill holes
+        CoastCleanupStep.CoastResult coast = CoastCleanupStep.cleanup(rawLand, w, h);
+        boolean[][] landMask = coast.landMask();
+        boolean[][] oceanMask = coast.oceanMask();
+        boolean[][] coastMask = coast.coastMask();
+        if (debug != null) {
+            DebugRenderer.renderMask(landMask, w, h, debug.resolve("land_mask.png"));
+            DebugRenderer.renderMask(coastMask, w, h, debug.resolve("coast_mask.png"));
         }
 
-        return new GeneratedMap(cfg, terraUnits, (float) sea.seaLevel(),
-                sea.oceanCount(), sea.landCount());
+        // 5. Hill patches
+        boolean[][] hillMask = HillPatchStep.generate(
+                landMask, mountainMask, plateauMask, coastMask, cfg);
+        if (debug != null) DebugRenderer.renderMask(hillMask, w, h,
+                debug.resolve("hill_patch.png"));
+
+        // 6. Terrain classification + elevation
+        TerrainResolveStep.TerrainResult tr = TerrainResolveStep.resolve(
+                oceanMask, coastMask, landMask, mountainMask, plateauMask, hillMask,
+                ridgePaths, cfg);
+        if (debug != null) {
+            DebugRenderer.renderElevation(tr.elevation(), w, h,
+                    debug.resolve("elevation.png"));
+            DebugRenderer.renderTerrain(tr.terrainId(), w, h,
+                    debug.resolve("terrain.png"));
+        }
+
+        // 7. Export TerraUnits
+        List<TerraUnit> terraUnits = HexExportStep.export(
+                tr.terrainId(), tr.elevation(), tr.ridgeMask(), w, h);
+
+        // 8. Write output
+        if (outputDir != null) {
+            writeOutput(cfg, terraUnits, outputDir, tr.terrainId());
+        }
+
+        return new GeneratedMap(cfg, terraUnits, 0f, coast.oceanCount(), coast.landCount());
     }
 
     private static void writeOutput(GenerationConfig cfg, List<TerraUnit> units,
-                                     java.nio.file.Path dir) throws Exception {
+                                     Path dir, int[] terrainId) throws Exception {
         var projDir = dir.resolve("output");
-        java.nio.file.Files.createDirectories(projDir);
+        Files.createDirectories(projDir);
 
         try (TerraUnitStore store = new TerraUnitStore(projDir.resolve("terra.db"))) {
             store.putBatch("main", units);
@@ -67,7 +99,7 @@ public final class ContinentGenerator {
 
         var terrainList = HexExportStep.terrainDict();
         var grid = new GridDef(cfg.width(), cfg.height(), "hex_axial");
-        var dataPaths = new java.util.LinkedHashMap<String, String>();
+        var dataPaths = new LinkedHashMap<String, String>();
         dataPaths.put("terraUnits", "terra.db");
         dataPaths.put("terraUnitGroups", "groups.db");
         dataPaths.put("objectUnits", "objects.db");
@@ -83,17 +115,15 @@ public final class ContinentGenerator {
         tm.close();
     }
 
-    /** Quick generate with default config for the given size. */
     public static GeneratedMap quickTest(int size) throws Exception {
-        var cfg = GenerationConfig.forSize(42L, size);
-        return generate(cfg, null);
+        return generate(GenerationConfig.forSize(42L, size), null);
     }
 
     public static void main(String[] args) throws Exception {
         long seed = args.length > 0 ? Long.parseLong(args[0]) : 42L;
         int size = args.length > 1 ? Integer.parseInt(args[1]) : 200;
         var cfg = GenerationConfig.forSize(seed, size);
-        java.nio.file.Path out = java.nio.file.Path.of("/home/cna/MapMosire/test-data/generated");
+        Path out = Path.of("/home/cna/MapMosire/test-data/generated");
         System.out.println("Seed=" + seed + " Size=" + size + "x" + size);
         long start = System.currentTimeMillis();
         GeneratedMap result = generate(cfg, out);
@@ -103,14 +133,16 @@ public final class ContinentGenerator {
                 + " (" + (100 * result.landCount() / (result.oceanCount() + result.landCount()))
                 + "% land)");
 
-        String[] tn = {"深海","浅海","海岸","平原","草原","森林","丘陵","山脉","高山","沙漠","沼泽","湖泊","河谷"};
+        // Terrain distribution
+        String[] tn = {"海洋","海岸","平原","丘陵","高原","山脉","高山"};
         int[] counts = new int[32];
         for (var tu : result.terraUnits()) counts[tu.terrainId()]++;
         System.out.println("Terrain:");
-        for (int i = 0; i <= 12; i++)
+        for (int i = 0; i <= 6; i++)
             if (counts[i] > 0)
-                System.out.printf("  %s: %d (%.1f%%)\n", i < tn.length ? tn[i] : "?", counts[i],
+                System.out.printf("  %s: %d (%.1f%%)\n", tn[i], counts[i],
                     100.0 * counts[i] / result.terraUnits().size());
         System.out.println("Output: " + out.resolve("output/map.png"));
+        System.out.println("Debug:  " + out.resolve("debug/"));
     }
 }

@@ -17,14 +17,14 @@ class QuickRenderTest {
     @Test
     void renderVisibleHex() throws Exception {
         int w = 120, h = 80, hexSize = 6;
-
         var cfg = GenerationConfig.forSize(777L, Math.max(w, h));
-        // Override size to match w,h
+        // Override dimensions
         cfg = new GenerationConfig(777L, w, h,
-                cfg.continentalScale(), cfg.continentalOctaves(),
-                cfg.ridgeScale(), cfg.ridgeOctaves(),
-                cfg.detailScale(), cfg.detailOctaves(),
-                cfg.riverThreshold(), cfg.windDirection(), cfg.moistureDecay());
+                cfg.numRidges(), cfg.ridgeLengthRatioMin(), cfg.ridgeLengthRatioMax(),
+                cfg.narrowExpansionMin(), cfg.narrowExpansionMax(),
+                cfg.wideExpansionMin(), cfg.wideExpansionMax(),
+                cfg.plateauWideProb(), cfg.minRidgeSpacing(),
+                cfg.hillPatchMinDiam(), cfg.hillPatchMaxDiam(), cfg.hillDensity());
         GeneratedMap result = ContinentGenerator.generate(cfg, null);
         assertThat(result.terraUnits()).hasSize(w * h);
 
